@@ -2,7 +2,7 @@
 
 A batch image-processing system: users upload a batch of images, each image becomes an independent job on a queue, and a pool of workers processes them with OpenCV and writes results back to object storage. The focus is on reliability: no lost or duplicated results when workers crash mid-batch.
 
-> Status: the API and worker run end to end locally. The frontend and AWS deployment are still to come. See [TODO.md](TODO.md).
+> Status: the full app (UI, API and workers) runs end to end locally. AWS deployment and load/chaos testing are still to come. See [TODO.md](TODO.md).
 
 ## Tech stack
 
@@ -70,6 +70,15 @@ Each worker long-polls SQS and handles one job at a time; run more workers to sc
 | Malformed message | Left alone, so it ends up in the dead-letter queue. |
 | Long-running job | A heartbeat extends the message's visibility every 20 s so another worker does not pick it up. |
 | `SIGTERM` (deploy, scale down) | The worker finishes its current job before exiting. |
+
+## Frontend
+
+A React single-page app with no UI or routing libraries.
+
+- **Upload:** drag and drop or pick images, set the target size, then upload. Files go straight to S3 in parallel (6 at a time) with per-file progress bars. Unsupported types and files over 25 MB are skipped in the browser before anything is sent.
+- **Progress:** the batch page (`#/batches/<id>`, so it can be refreshed or shared) polls the status endpoint every second and stops once the batch finishes. It shows a done/failed progress bar, counts per status, and every job with its attempts and error.
+- **Results:** a thumbnail gallery that fills in as jobs finish, with a download link for each image.
+- **Errors:** API validation messages, failed uploads (the batch still starts with the files that made it), failed jobs with their reason, partial-failure and all-failed summaries, an unknown batch ID, expired download links, and the API going down mid-batch (the page keeps the last data, retries with backoff and recovers on its own).
 
 ## Project layout
 

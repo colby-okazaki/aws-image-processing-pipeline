@@ -32,10 +32,10 @@
 - [x] Add Redis caching for job-status lookups — cache only, PostgreSQL must remain correct source of truth if Redis is down/cleared
 
 ## Frontend
-- [ ] Build upload UI (request presigned URLs, upload batch directly to S3)
-- [ ] Build live job/batch progress view (polling status endpoint)
-- [ ] Build results gallery/download view
-- [ ] Basic error states (failed job, partial batch failure)
+- [x] Build upload UI (request presigned URLs, upload batch directly to S3)
+- [x] Build live job/batch progress view (polling status endpoint)
+- [x] Build results gallery/download view
+- [x] Basic error states (failed job, partial batch failure)
 
 ## AWS Deployment (real, not LocalStack)
 - [ ] Create real S3 bucket

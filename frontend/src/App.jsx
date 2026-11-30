@@ -1,22 +1,36 @@
 import { useEffect, useState } from "react";
+import BatchView from "./components/BatchView.jsx";
+import UploadView from "./components/UploadView.jsx";
 
-const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+// Minimal hash routing: "#/batches/<id>" shows a batch, anything else the upload form.
+// Keeps batch pages shareable and refreshable without a router dependency.
+function batchIdFromHash() {
+  const m = window.location.hash.match(/^#\/batches\/([0-9a-f-]{36})$/i);
+  return m ? m[1] : null;
+}
 
 export default function App() {
-  const [apiStatus, setApiStatus] = useState("checking...");
+  const [batchId, setBatchId] = useState(batchIdFromHash);
 
   useEffect(() => {
-    fetch(`${API_URL}/health`)
-      .then((r) => r.json())
-      .then((d) => setApiStatus(d.status))
-      .catch(() => setApiStatus("unreachable"));
+    const onHash = () => setBatchId(batchIdFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
   return (
-    <main style={{ fontFamily: "system-ui", maxWidth: 640, margin: "40px auto", padding: "0 16px" }}>
-      <h1>Distributed Image Pipeline</h1>
-      <p>API status: <strong>{apiStatus}</strong></p>
-      {/* Planned: upload view, batch progress view, results gallery */}
-    </main>
+    <div className="app">
+      <header>
+        <a href="#" className="brand">Image Pipeline</a>
+        <span className="muted small">Batch image processing on S3, SQS and OpenCV workers</span>
+      </header>
+      <main>
+        {batchId ? (
+          <BatchView batchId={batchId} onNewBatch={() => (window.location.hash = "")} />
+        ) : (
+          <UploadView onBatchStarted={(id) => (window.location.hash = `/batches/${id}`)} />
+        )}
+      </main>
+    </div>
   );
 }
