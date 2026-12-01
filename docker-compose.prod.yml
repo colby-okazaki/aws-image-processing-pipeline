@@ -1,0 +1,71 @@
+# Production stack for a single EC2 instance.
+# S3 and SQS are real AWS: no endpoint override and no access keys, so boto3 uses the
+# instance's IAM role. Postgres and Redis run in containers and are not published on the host.
+# nginx serves the UI on port 80 and proxies /api to FastAPI.
+#
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# .env.prod (written on the instance by infra/aws/pipeline-aws.sh) holds POSTGRES_PASSWORD,
+# AWS_REGION, UPLOAD_BUCKET, RESULTS_BUCKET and JOBS_QUEUE_URL.
+
+x-app-env: &app_env
+  env_file: ${PIPELINE_ENV_FILE:-.env.prod}
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pipeline
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+      POSTGRES_DB: pipeline
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pipeline"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    # Status cache only: no persistence, and a memory cap for the small instance.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    <<: *app_env
+    environment:
+      DATABASE_URL: postgresql://pipeline:${POSTGRES_PASSWORD}@postgres:5432/pipeline
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  worker:
+    build: ./worker
+    restart: unless-stopped
+    <<: *app_env
+    environment:
+      DATABASE_URL: postgresql://pipeline:${POSTGRES_PASSWORD}@postgres:5432/pipeline
+    depends_on:
+      postgres: { condition: service_healthy }
+    # The worker finishes its current job on SIGTERM before exiting.
+    stop_grace_period: 60s
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    ports: ["${WEB_PORT:-80}:80"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  pgdata:

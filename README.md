@@ -2,7 +2,7 @@
 
 A batch image-processing system: users upload a batch of images, each image becomes an independent job on a queue, and a pool of workers processes them with OpenCV and writes results back to object storage. The focus is on reliability: no lost or duplicated results when workers crash mid-batch.
 
-> Status: the full app (UI, API and workers) runs end to end locally. AWS deployment and load/chaos testing are still to come. See [TODO.md](TODO.md).
+> Status: the full app (UI, API and workers) runs end to end locally, and the AWS deployment scripts are ready. Load/chaos testing is still to come. See [TODO.md](TODO.md).
 
 ## Tech stack
 
@@ -86,9 +86,10 @@ A React single-page app with no UI or routing libraries.
 backend/    FastAPI service
 worker/     SQS consumer and OpenCV processing
 frontend/   React + Vite UI
-infra/      PostgreSQL schema and LocalStack init script
-scripts/    smoke tests
-docker-compose.yml
+infra/      PostgreSQL schema, LocalStack init script, AWS setup script (infra/aws)
+scripts/    smoke tests and CI script
+docker-compose.yml       local development (with LocalStack)
+docker-compose.prod.yml  production on EC2 (real S3 and SQS)
 ```
 
 ## Running locally
@@ -123,3 +124,41 @@ Worker unit tests run inside the worker image:
 docker compose run --rm --no-deps -v "$PWD/worker/tests:/app/tests" worker \
   sh -c "pip install -q pytest && python -m pytest -q tests"
 ```
+
+## Deploying to AWS
+
+Everything runs on one EC2 instance with real S3 and SQS, sized for the free tier:
+
+```
+Browser ──► EC2 (t3.micro, Docker Compose)
+   │          nginx :80 ── UI, and /api ──► FastAPI ──► Postgres, Redis
+   │                                           │
+   │                                           ▼
+   │                                    SQS jobs queue ──► DLQ (after 3 receives)
+   │                                           │
+   │                                         Worker
+   │                                           │
+   └── presigned PUT / GET ──► S3 uploads, S3 results
+```
+
+- [`docker-compose.prod.yml`](docker-compose.prod.yml): Postgres and Redis stay inside Docker's network (no host ports), nginx serves the built UI and proxies `/api`, so the API needs no CORS. Containers restart on failure and on reboot.
+- **No access keys anywhere.** The instance has an IAM role limited to the two buckets and the jobs queue, and the containers get temporary credentials from it. (The instance's metadata hop limit is set to 2 so containers can reach it.)
+- S3 buckets block all public access; the browser only reaches them through presigned URLs, and CORS allows only the app's own address. Objects expire after 7 days.
+- The security group allows SSH and HTTP from your IP only, until you open the UI with `public on`.
+
+[`infra/aws/pipeline-aws.sh`](infra/aws/pipeline-aws.sh) creates and removes all of it with the AWS CLI. Every command can be rerun safely.
+
+```bash
+aws login                                        # or: aws configure
+infra/aws/pipeline-aws.sh budget you@example.com # $5/month budget with email alerts, first
+infra/aws/pipeline-aws.sh up                     # buckets, queues, IAM role, instance; prints the URL
+infra/aws/pipeline-aws.sh status                 # instance state, URL, queue depths
+infra/aws/pipeline-aws.sh deploy [git-ref]       # pull and rebuild on the instance
+infra/aws/pipeline-aws.sh public on|off          # open the UI to anyone for a demo, or close it again
+infra/aws/pipeline-aws.sh stop | start           # pause the instance between demos
+infra/aws/pipeline-aws.sh down                   # delete everything (keeps the budget)
+```
+
+The first `up` takes about 10 minutes while the instance installs Docker and builds the images; its setup log is at `/var/log/pipeline-setup.log` (`infra/aws/pipeline-aws.sh ssh`). Defaults: region `us-east-1`, `t3.micro`, deploys `main`. Override with `AWS_REGION`, `INSTANCE_TYPE` and `DEPLOY_REF`.
+
+**Cost:** the instance and its 20 GB disk fit in the free tier for a new account; without it, running 24/7 costs about $10/month (instance, disk and public IPv4 address). SQS and S3 cost cents at demo volume. Run `down` when you're done.

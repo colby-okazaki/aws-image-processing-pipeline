@@ -7,7 +7,12 @@ from botocore.exceptions import ClientError
 
 from .config import settings
 
-_s3_config = Config(signature_version="s3v4", s3={"addressing_style": "path"})
+# LocalStack needs path-style URLs (http://localhost:4566/bucket/key). Real S3 uses
+# virtual-hosted URLs (https://bucket.s3.amazonaws.com/key), which work in every region.
+_s3_config = Config(
+    signature_version="s3v4",
+    s3={"addressing_style": "path" if settings.aws_endpoint_url else "virtual"},
+)
 
 s3 = boto3.client("s3", region_name=settings.aws_region,
                   endpoint_url=settings.aws_endpoint_url, config=_s3_config)
