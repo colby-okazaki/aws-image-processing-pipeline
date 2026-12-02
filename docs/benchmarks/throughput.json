@@ -1,0 +1,144 @@
+{
+  "cpu": 8,
+  "max_size": 1024,
+  "summary": [
+    {
+      "workers": 1,
+      "median_s": 21.58,
+      "min_s": 20.12,
+      "max_s": 32.46,
+      "images_per_min": 1390
+    },
+    {
+      "workers": 2,
+      "median_s": 19.63,
+      "min_s": 12.3,
+      "max_s": 21.14,
+      "images_per_min": 1528
+    },
+    {
+      "workers": 4,
+      "median_s": 9.18,
+      "min_s": 8.84,
+      "max_s": 14.17,
+      "images_per_min": 3268
+    },
+    {
+      "workers": 8,
+      "median_s": 16.37,
+      "min_s": 9.16,
+      "max_s": 26.0,
+      "images_per_min": 1833
+    }
+  ],
+  "runs": [
+    {
+      "workers": 1,
+      "run": 1,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 7.9,
+      "process_s": 20.12,
+      "images_per_min": 1491
+    },
+    {
+      "workers": 2,
+      "run": 1,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 3.8,
+      "process_s": 12.3,
+      "images_per_min": 2440
+    },
+    {
+      "workers": 4,
+      "run": 1,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 5.1,
+      "process_s": 8.84,
+      "images_per_min": 3394
+    },
+    {
+      "workers": 8,
+      "run": 1,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 5.3,
+      "process_s": 26.0,
+      "images_per_min": 1154
+    },
+    {
+      "workers": 1,
+      "run": 2,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 13.7,
+      "process_s": 32.46,
+      "images_per_min": 924
+    },
+    {
+      "workers": 2,
+      "run": 2,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 5.9,
+      "process_s": 19.63,
+      "images_per_min": 1528
+    },
+    {
+      "workers": 4,
+      "run": 2,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 16.3,
+      "process_s": 14.17,
+      "images_per_min": 2117
+    },
+    {
+      "workers": 8,
+      "run": 2,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 29.4,
+      "process_s": 16.37,
+      "images_per_min": 1833
+    },
+    {
+      "workers": 1,
+      "run": 3,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 17.4,
+      "process_s": 21.58,
+      "images_per_min": 1390
+    },
+    {
+      "workers": 2,
+      "run": 3,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 21.2,
+      "process_s": 21.14,
+      "images_per_min": 1419
+    },
+    {
+      "workers": 4,
+      "run": 3,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 5.7,
+      "process_s": 9.18,
+      "images_per_min": 3269
+    },
+    {
+      "workers": 8,
+      "run": 3,
+      "images": 500,
+      "upload_mb": 685.1,
+      "upload_s": 39.8,
+      "process_s": 9.16,
+      "images_per_min": 3275
+    }
+  ]
+}

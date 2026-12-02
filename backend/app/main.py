@@ -33,7 +33,7 @@ async def lifespan(_: FastAPI):
     pool.close()
 
 
-app = FastAPI(title="Distributed Image Pipeline API", lifespan=lifespan)
+app = FastAPI(title="AWS Image Processing Pipeline API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

@@ -1,0 +1,52 @@
+{
+  "runs": [
+    {
+      "images": 500,
+      "workers": 4,
+      "kill_every_s": 3.0,
+      "crash_rate": 0.05,
+      "worker_kills": 54,
+      "crashes_between_s3_and_postgres": 28,
+      "total_crashes": 82,
+      "retries": 35,
+      "duplicate_deliveries_skipped": 0,
+      "redriven_from_dlq": 0,
+      "lost": 0,
+      "completed_twice": 0,
+      "result_objects": 500,
+      "extra_result_objects": 0,
+      "results_differing_from_crash_free_run": 0,
+      "wrong_size": 0,
+      "dlq_messages": 0,
+      "process_s": 343.89,
+      "images_per_min": 87,
+      "batch_id": "f9e7a8fb-5650-436f-87cc-8f517af65ae1",
+      "completed": 500,
+      "failed_at_retry_limit": 0
+    },
+    {
+      "images": 500,
+      "workers": 4,
+      "kill_every_s": 3.0,
+      "crash_rate": 0.05,
+      "worker_kills": 104,
+      "crashes_between_s3_and_postgres": 19,
+      "total_crashes": 123,
+      "retries": 23,
+      "duplicate_deliveries_skipped": 0,
+      "redriven_from_dlq": 0,
+      "lost": 0,
+      "completed_twice": 0,
+      "result_objects": 500,
+      "extra_result_objects": 0,
+      "results_differing_from_crash_free_run": 0,
+      "wrong_size": 0,
+      "dlq_messages": 0,
+      "process_s": 312.75,
+      "images_per_min": 96,
+      "batch_id": "02e49229-8bb3-4a99-9312-c7fff7595e9a",
+      "completed": 499,
+      "failed_at_retry_limit": 1
+    }
+  ]
+}

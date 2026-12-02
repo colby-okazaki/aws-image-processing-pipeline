@@ -1,8 +1,13 @@
-# Distributed Image Processing Pipeline
+# AWS Image Processing Pipeline
 
-A batch image-processing system: users upload a batch of images, each image becomes an independent job on a queue, and a pool of workers processes them with OpenCV and writes results back to object storage. The focus is on reliability: no lost or duplicated results when workers crash mid-batch.
+A distributed batch image-processing pipeline built on AWS. Users upload up to 500 images at a time straight from the browser to S3, each image becomes a job on an SQS queue, and a pool of OpenCV workers processes them in parallel and writes the results back to S3. A React UI shows live progress and a results gallery.
 
-> Status: the full app (UI, API and workers) runs end to end locally, and the AWS deployment scripts are ready. Load/chaos testing is still to come. See [TODO.md](TODO.md).
+- **Direct-to-S3 uploads:** the API hands out presigned URLs, so image bytes never pass through it.
+- **Scales by adding workers:** workers share one queue and hold no state. 3,268 images/min with 4 workers on a laptop, 2.4× one worker; see [Benchmarks](#benchmarks).
+- **Crash-safe results:** across 205 worker crashes over two 500-image chaos runs, 0 results were lost or duplicated; see [Benchmarks](#benchmarks).
+- **Scripted AWS deployment** to EC2, S3 and SQS with a least-privilege IAM role and no stored access keys.
+
+> Status: runs end to end locally (S3 and SQS emulated with LocalStack), benchmarked and chaos-tested there. The AWS deployment is scripted; it has not been run on a live account yet. See [TODO.md](TODO.md).
 
 ## Tech stack
 
@@ -65,9 +70,10 @@ Each worker long-polls SQS and handles one job at a time; run more workers to sc
 |---|---|
 | Worker crashes at any step | The message was not deleted, so SQS redelivers it after the visibility timeout. The rerun overwrites the same result key with identical bytes, so a crash between steps 3 and 4 cannot lose or duplicate a result. |
 | Transient error (S3, SQS or Postgres unavailable) | Message is retried with exponential backoff (5 s, 10 s, …) by shortening its visibility timeout. |
-| Still failing on the last attempt (3) | Job is marked `failed` in PostgreSQL; SQS then moves the message to the dead-letter queue. |
+| Out of attempts (3, counted in PostgreSQL when a worker claims the job) | Job is marked `failed` and the message deleted. If the last attempt's worker was killed, the next worker to receive the message marks it instead. |
+| Message reaches the dead-letter queue (10 receives without a delete) | SQS counts a receive even when the worker dies before claiming the job, so this can happen to a healthy job when workers keep crashing. Workers sweep the dead-letter queue every 30 s: a job with attempts left goes back to the main queue, anything else is marked `failed`, so every batch finishes. |
 | Bad input (corrupt image, missing source, unknown operation) | Job is marked `failed` with the reason and the message is deleted, since retrying cannot help. |
-| Malformed message | Left alone, so it ends up in the dead-letter queue. |
+| Malformed message | Ends up in the dead-letter queue and stays there for inspection. |
 | Long-running job | A heartbeat extends the message's visibility every 20 s so another worker does not pick it up. |
 | `SIGTERM` (deploy, scale down) | The worker finishes its current job before exiting. |
 
@@ -123,6 +129,46 @@ Worker unit tests run inside the worker image:
 ```bash
 docker compose run --rm --no-deps -v "$PWD/worker/tests:/app/tests" worker \
   sh -c "pip install -q pytest && python -m pytest -q tests"
+```
+
+## Benchmarks
+
+Measured locally on an Apple M3 laptop, with Docker limited to 8 CPUs and 4 GB of RAM shared by every service (LocalStack standing in for S3 and SQS, Postgres, Redis, the API and the workers). Each batch is 500 generated JPEGs at common camera resolutions (2 to 12 megapixels, 685 MB in total) resized to fit 1024 × 1024. Raw results are in [`docs/benchmarks/`](docs/benchmarks/).
+
+**Throughput**: median of 3 runs, timed from the batch being queued to the last job finishing:
+
+| Workers | Median time | Range | Images/min | vs 1 worker |
+|---:|---:|---:|---:|---:|
+| 1 | 21.6 s | 20.1–32.5 s | 1,390 | 1.0× |
+| 2 | 19.6 s | 12.3–21.1 s | 1,528 | 1.1× |
+| 4 | 9.2 s | 8.8–14.2 s | **3,268** | **2.4×** |
+| 8 | 16.4 s | 9.2–26.0 s | 1,833 | 1.3× |
+
+Throughput peaks at 4 workers. Beyond that, the workers compete for the same 8 CPUs as LocalStack, Postgres and the API, so adding more slows the batch down. On separate machines (real S3 and SQS) the workers would not share those CPUs. Runs vary by up to about 2× on a busy laptop, which is why the table uses the median.
+
+**Chaos test**: two runs of the 500-image batch with 4 workers, while a random worker was SIGKILLed every 3 seconds on average and restarted, and workers also crashed on purpose in 5% of jobs right after writing the result to S3 and before updating Postgres (the riskiest window):
+
+| | Run 1 | Run 2 |
+|---|---:|---:|
+| Worker crashes | 82 | 123 |
+| of which between the S3 write and the Postgres update | 28 | 19 |
+| Jobs retried | 35 | 23 |
+| Jobs completed | 500 | 499 |
+| Jobs failed at the 3-attempt limit (crashed on all 3, reported with the reason) | 0 | 1 |
+| Jobs lost (never finished) | **0** | **0** |
+| Jobs completed twice, or extra result files | **0** | **0** |
+| Results differing from a crash-free run (byte for byte) | **0** | **0** |
+
+The first version of this test found two bugs, both fixed: the retry limit counted SQS deliveries rather than real attempts, so workers killed before starting a job used up its retries; and a job that reached the dead-letter queue stayed "processing" forever, so its batch never finished. See [Failure handling](#worker).
+
+To reproduce:
+
+```bash
+docker compose up -d --wait
+docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" -v /tmp/bench-images:/out \
+  worker python /scripts/gen_images.py 500 /out
+python3 scripts/bench.py throughput /tmp/bench-images --workers 1 2 4 8 --repeat 3
+python3 scripts/bench.py chaos /tmp/bench-images --workers 4 --kill-every 3 --crash-rate 0.05
 ```
 
 ## Deploying to AWS
