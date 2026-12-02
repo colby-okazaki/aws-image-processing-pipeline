@@ -47,6 +47,13 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
       localstack: { condition: service_healthy }
+    # Without this, `docker compose up --wait` counts the API as ready as soon as the
+    # container starts, before uvicorn is listening.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   worker:
     build: ./worker
