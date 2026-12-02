@@ -19,7 +19,7 @@ NAME=${NAME:-image-pipeline}
 REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
 INSTANCE_TYPE=${INSTANCE_TYPE:-t3.micro}
 DEPLOY_REF=${DEPLOY_REF:-main}
-REPO_URL=${REPO_URL:-https://github.com/colby-okazaki/distributed-image-pipeline.git}
+REPO_URL=${REPO_URL:-https://github.com/colby-okazaki/aws-image-processing-pipeline.git}
 KEY_FILE=${KEY_FILE:-$HOME/.ssh/$NAME.pem}
 APP_DIR=/opt/pipeline
 COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.prod"
@@ -128,7 +128,7 @@ set_cors() {
 }
 
 user_data() {
-  local queue_url=$1
+  local queue_url=$1 dlq_url=$2
   cat <<EOF
 #!/bin/bash
 set -euxo pipefail
@@ -154,6 +154,7 @@ AWS_REGION=$REGION
 UPLOAD_BUCKET=$UPLOAD_BUCKET
 RESULTS_BUCKET=$RESULTS_BUCKET
 JOBS_QUEUE_URL=$queue_url
+DEAD_LETTER_QUEUE_URL=$dlq_url
 ENV
 chown -R ubuntu:ubuntu $APP_DIR
 $COMPOSE up -d --build
@@ -168,11 +169,13 @@ cmd_up() {
 
   log "SQS queue and dead-letter queue"
   aws sqs create-queue --queue-name "$DLQ" --attributes MessageRetentionPeriod=1209600 >/dev/null
-  local dlq_arn queue_url
-  dlq_arn=$(queue_arn "$(queue_url "$DLQ")")
-  # Must match the worker's VISIBILITY_TIMEOUT (60) and MAX_RECEIVES (3).
+  local dlq_arn dlq_url queue_url
+  dlq_url=$(queue_url "$DLQ")
+  dlq_arn=$(queue_arn "$dlq_url")
+  # VisibilityTimeout must match the worker's VISIBILITY_TIMEOUT. maxReceiveCount is only a
+  # backstop: the worker limits real processing attempts (MAX_ATTEMPTS, 3) in Postgres.
   aws sqs create-queue --queue-name "$QUEUE" --attributes "$(json '{"VisibilityTimeout": "60",
-    "RedrivePolicy": json.dumps({"deadLetterTargetArn": sys.argv[1], "maxReceiveCount": "3"})}' "$dlq_arn")" >/dev/null
+    "RedrivePolicy": json.dumps({"deadLetterTargetArn": sys.argv[1], "maxReceiveCount": "10"})}' "$dlq_arn")" >/dev/null
   queue_url=$(queue_url "$QUEUE")
   echo "  $queue_url"
 
@@ -188,8 +191,11 @@ cmd_up() {
       # Without ListBucket, HeadObject on a missing upload returns 403 instead of 404.
       {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": [f"arn:aws:s3:::{b}" for b in sys.argv[1:3]]},
       {"Effect": "Allow", "Resource": sys.argv[3], "Action": ["sqs:SendMessage", "sqs:ReceiveMessage",
-       "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]}]}' \
-    "$UPLOAD_BUCKET" "$RESULTS_BUCKET" "$(queue_arn "$queue_url")")"
+       "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]},
+      # Workers sweep the dead-letter queue: send healthy jobs back, mark the rest failed.
+      {"Effect": "Allow", "Resource": sys.argv[4], "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
+       "sqs:ChangeMessageVisibility"]}]}' \
+    "$UPLOAD_BUCKET" "$RESULTS_BUCKET" "$(queue_arn "$queue_url")" "$dlq_arn")"
   if ! aws iam get-instance-profile --instance-profile-name "$ROLE" >/dev/null 2>&1; then
     aws iam create-instance-profile --instance-profile-name "$ROLE" >/dev/null
     aws iam add-role-to-instance-profile --instance-profile-name "$ROLE" --role-name "$ROLE"
@@ -228,7 +234,7 @@ cmd_up() {
     # Latest Ubuntu 24.04 (x86_64) image, unless AMI_ID is set.
     ami=${AMI_ID:-$(aws ssm get-parameter --query Parameter.Value --output text \
       --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id)}
-    ud=$(mktemp); user_data "$queue_url" > "$ud"
+    ud=$(mktemp); user_data "$queue_url" "$dlq_url" > "$ud"
     # A new instance profile takes a few seconds to become usable.
     until id=$(aws ec2 run-instances --image-id "$ami" --instance-type "$INSTANCE_TYPE" \
         --key-name "$NAME" --security-group-ids "$sg" --iam-instance-profile "Name=$ROLE" \

@@ -1,7 +1,7 @@
 """Worker: pulls image jobs from SQS, processes them with OpenCV and writes results to S3.
 
 Per message, in this order:
-  1. claim the job in Postgres (skip it if it is already finished)
+  1. claim the job in Postgres (skip it if it is finished; fail it if out of attempts)
   2. download the source image from S3
   3. process it
   4. write the result to S3 under the job's fixed result key
@@ -17,6 +17,7 @@ so a crash between steps 4 and 5 cannot lose or duplicate a result.
 import json
 import logging
 import os
+import random
 import signal
 import threading
 import time
@@ -104,18 +105,28 @@ def parse(body: str) -> Job:
         raise PermanentError(f"malformed message: {e}") from e
 
 
-def claim(job: Job) -> bool:
-    """Mark the job as processing. Returns False if it is finished or unknown (nothing to do)."""
+def claim(job: Job) -> int | None:
+    """Mark the job as processing and return this attempt's number.
+
+    Returns None when there is nothing to do: the job is finished, unknown, or has used up
+    its attempts (it is then marked failed here, since the worker that made the last attempt
+    may have been killed before it could record the failure).
+    """
     row = db.execute(
         "UPDATE jobs SET status = 'processing', attempts = attempts + 1, updated_at = now()"
-        " WHERE id = %s AND status NOT IN ('done', 'failed', 'upload_missing') RETURNING id",
-        (job.job_id,),
+        " WHERE id = %s AND status NOT IN ('done', 'failed', 'upload_missing') AND attempts < %s"
+        " RETURNING attempts",
+        (job.job_id, config.MAX_ATTEMPTS),
     )
     if row is not None:
-        return True
-    existing = db.execute("SELECT status FROM jobs WHERE id = %s", (job.job_id,))
-    log.info("job %s skipped: %s", job.job_id, existing["status"] if existing else "not in database")
-    return False
+        return row["attempts"]
+    existing = db.execute("SELECT status, attempts FROM jobs WHERE id = %s", (job.job_id,))
+    if existing and existing["status"] not in FINISHED:
+        mark_failed(job.job_id, f"gave up after {existing['attempts']} attempts")
+        log.warning("job %s failed: no attempts left (%d used)", job.job_id, existing["attempts"])
+    else:
+        log.info("job %s skipped: %s", job.job_id, existing["status"] if existing else "not in database")
+    return None
 
 
 def process(job: Job) -> None:
@@ -131,6 +142,11 @@ def process(job: Job) -> None:
 
     s3.put_object(Bucket=config.RESULTS_BUCKET, Key=job.result_key, Body=result,
                   ContentType=CONTENT_TYPES.get(ext, "application/octet-stream"))
+    if config.CHAOS_CRASH_AFTER_RESULT_WRITE and random.random() < config.CHAOS_CRASH_AFTER_RESULT_WRITE:
+        # Chaos testing only (off by default): die in the window between the S3 write
+        # and the Postgres update, without any cleanup, as a killed process would.
+        log.warning("chaos: crashing after S3 write, before Postgres update (job %s)", job.job_id)
+        os._exit(1)
     db.execute(
         "UPDATE jobs SET status = 'done', error = NULL, completed_at = now(), updated_at = now()"
         " WHERE id = %s RETURNING id",
@@ -149,16 +165,25 @@ def delete(msg: dict) -> None:
     sqs.delete_message(QueueUrl=config.JOBS_QUEUE_URL, ReceiptHandle=msg["ReceiptHandle"])
 
 
+def set_visibility(msg: dict, seconds: int) -> None:
+    try:
+        sqs.change_message_visibility(QueueUrl=config.JOBS_QUEUE_URL,
+                                      ReceiptHandle=msg["ReceiptHandle"], VisibilityTimeout=seconds)
+    except (BotoCoreError, ClientError):
+        pass  # the normal visibility timeout still applies
+
+
 def handle(msg: dict) -> None:
-    receives = int(msg.get("Attributes", {}).get("ApproximateReceiveCount", "1"))
     job = None
+    attempt = None
     try:
         job = parse(msg["Body"])
-        if claim(job):
+        attempt = claim(job)
+        if attempt:
             started = time.monotonic()
             with VisibilityHeartbeat(msg["ReceiptHandle"]):
                 process(job)
-            log.info("job %s done in %.0f ms (attempt %d)", job.job_id, (time.monotonic() - started) * 1000, receives)
+            log.info("job %s done in %.0f ms (attempt %d)", job.job_id, (time.monotonic() - started) * 1000, attempt)
         delete(msg)
 
     except PermanentError as e:
@@ -170,22 +195,52 @@ def handle(msg: dict) -> None:
         # A malformed message has no job to update; leave it so SQS moves it to the DLQ.
 
     except Exception as e:  # transient: S3, SQS or Postgres unavailable, etc.
-        log.warning("job %s attempt %d/%d failed: %r", job.job_id if job else "?", receives, config.MAX_RECEIVES, e)
-        if receives >= config.MAX_RECEIVES:
-            # Last attempt: record it now, because the next receive moves the message to the DLQ.
-            if job:
-                try:
-                    mark_failed(job.job_id, f"gave up after {receives} attempts: {e!r}")
-                except Exception as db_err:
-                    log.error("could not mark job %s failed: %r", job.job_id, db_err)
+        if attempt is None:
+            # Failed before the job was claimed (e.g. Postgres down): no attempt used, retry soon.
+            log.warning("job %s could not be claimed: %r", job.job_id if job else "?", e)
+            set_visibility(msg, config.RETRY_BASE_DELAY)
+            return
+        log.warning("job %s attempt %d/%d failed: %r", job.job_id, attempt, config.MAX_ATTEMPTS, e)
+        if attempt >= config.MAX_ATTEMPTS:
+            mark_failed(job.job_id, f"gave up after {attempt} attempts: {e!r}")
+            delete(msg)
         else:
             # Retry sooner than the full visibility timeout, with exponential backoff.
-            delay = min(config.RETRY_BASE_DELAY * 2 ** (receives - 1), config.VISIBILITY_TIMEOUT)
-            try:
-                sqs.change_message_visibility(QueueUrl=config.JOBS_QUEUE_URL,
-                                              ReceiptHandle=msg["ReceiptHandle"], VisibilityTimeout=delay)
-            except (BotoCoreError, ClientError):
-                pass  # the normal visibility timeout still applies
+            set_visibility(msg, min(config.RETRY_BASE_DELAY * 2 ** (attempt - 1), config.VISIBILITY_TIMEOUT))
+
+
+def sweep_dead_letters() -> None:
+    """Deal with messages SQS moved to the dead-letter queue.
+
+    SQS moves a message there after 10 receives without a delete. Receives are not attempts:
+    a worker killed while it waits for messages, or before it claims one, still uses one up.
+    So a job there may be perfectly healthy. If it has attempts left, send it back to the
+    main queue; otherwise mark it failed so its batch can finish. Malformed messages stay
+    in the dead-letter queue for inspection.
+    """
+    resp = sqs.receive_message(QueueUrl=config.DEAD_LETTER_QUEUE_URL, MaxNumberOfMessages=10, WaitTimeSeconds=0)
+    for msg in resp.get("Messages", []):
+        try:
+            job = parse(msg["Body"])
+        except PermanentError:
+            sqs.change_message_visibility(QueueUrl=config.DEAD_LETTER_QUEUE_URL,
+                                          ReceiptHandle=msg["ReceiptHandle"], VisibilityTimeout=12 * 3600)
+            continue
+        body = json.loads(msg["Body"])
+        redrives = int(body.get("redrives", 0))
+        row = db.execute("SELECT status, attempts FROM jobs WHERE id = %s", (job.job_id,))
+        if row and row["status"] not in FINISHED:
+            if row["attempts"] < config.MAX_ATTEMPTS and redrives < config.MAX_REDRIVES:
+                # Sent before the delete below: a crash in between only creates a duplicate
+                # message, which claim() handles.
+                sqs.send_message(QueueUrl=config.JOBS_QUEUE_URL,
+                                 MessageBody=json.dumps({**body, "redrives": redrives + 1}))
+                log.info("job %s redriven from the dead-letter queue (%d attempts used)",
+                         job.job_id, row["attempts"])
+            else:
+                mark_failed(job.job_id, "moved to the dead-letter queue after repeated delivery failures")
+                log.warning("job %s failed: dead-lettered with no retries left", job.job_id)
+        sqs.delete_message(QueueUrl=config.DEAD_LETTER_QUEUE_URL, ReceiptHandle=msg["ReceiptHandle"])
 
 
 def main() -> None:
@@ -199,7 +254,14 @@ def main() -> None:
     signal.signal(signal.SIGINT, on_signal)
 
     log.info("started, polling %s", config.JOBS_QUEUE_URL)
+    next_sweep = time.monotonic() + config.DLQ_SWEEP_INTERVAL
     while not stopping.is_set():
+        if config.DEAD_LETTER_QUEUE_URL and time.monotonic() >= next_sweep:
+            next_sweep = time.monotonic() + config.DLQ_SWEEP_INTERVAL
+            try:
+                sweep_dead_letters()
+            except Exception as e:
+                log.warning("dead-letter sweep failed: %r", e)
         try:
             resp = sqs.receive_message(QueueUrl=config.JOBS_QUEUE_URL, MaxNumberOfMessages=1,
                                        WaitTimeSeconds=10, AttributeNames=["ApproximateReceiveCount"])

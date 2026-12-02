@@ -43,6 +43,7 @@ services:
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
       JOBS_QUEUE_URL: http://localstack:4566/000000000000/pipeline-jobs
+      DEAD_LETTER_QUEUE_URL: http://localstack:4566/000000000000/pipeline-jobs-dlq
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
@@ -57,7 +58,10 @@ services:
 
   worker:
     build: ./worker
-    environment: *aws_env
+    environment:
+      <<: *aws_env
+      # Set only by scripts/bench.py chaos runs.
+      CHAOS_CRASH_AFTER_RESULT_WRITE: ${CHAOS_CRASH_AFTER_RESULT_WRITE:-0}
     depends_on:
       postgres: { condition: service_healthy }
       localstack: { condition: service_healthy }
