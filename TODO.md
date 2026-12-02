@@ -38,6 +38,7 @@
 - [x] Basic error states (failed job, partial batch failure)
 
 ## AWS Deployment (real, not LocalStack)
+Scripted in `infra/aws/pipeline-aws.sh` and `docker-compose.prod.yml` (tested locally and against LocalStack); boxes get checked once it runs on a real account.
 - [ ] Create real S3 bucket
 - [ ] Create real SQS queue (+ dead-letter queue)
 - [ ] Set up AWS Budget alert (e.g., $5 threshold) before deploying anything real
