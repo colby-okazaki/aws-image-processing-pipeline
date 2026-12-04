@@ -23,10 +23,15 @@ s3_presign = boto3.client("s3", region_name=settings.aws_region,
 sqs = boto3.client("sqs", region_name=settings.aws_region, endpoint_url=settings.aws_endpoint_url)
 
 
-def presign_upload(key: str, content_type: str) -> str:
+def presign_upload(key: str, content_type: str, size: int) -> str:
+    # Content-Type and Content-Length are both signed: S3 rejects an upload whose type or
+    # length differs from what the client declared, so the size limit holds even for
+    # clients that bypass the UI. (LocalStack does not check signatures; the confirm step
+    # checks sizes again.)
     return s3_presign.generate_presigned_url(
         "put_object",
-        Params={"Bucket": settings.upload_bucket, "Key": key, "ContentType": content_type},
+        Params={"Bucket": settings.upload_bucket, "Key": key, "ContentType": content_type,
+                "ContentLength": size},
         ExpiresIn=settings.presign_expiry_seconds,
     )
 
@@ -43,13 +48,13 @@ def presign_download(key: str, filename: str) -> str:
     )
 
 
-def upload_exists(key: str) -> bool:
+def upload_size(key: str) -> int | None:
+    """Size in bytes of an uploaded object, or None if it was never uploaded."""
     try:
-        s3.head_object(Bucket=settings.upload_bucket, Key=key)
-        return True
+        return s3.head_object(Bucket=settings.upload_bucket, Key=key)["ContentLength"]
     except ClientError as e:
         if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
-            return False
+            return None
         raise
 
 

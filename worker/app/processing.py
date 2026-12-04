@@ -1,7 +1,15 @@
 """Image operations. Pure functions on bytes, so they are easy to test and deterministic:
 processing the same input twice gives the same output, which keeps retries idempotent."""
-import cv2
-import numpy as np
+import os
+
+# Refuse to decode images over 64 megapixels. A small, highly compressed file can expand to
+# gigabytes in memory and kill the worker (on every retry). OpenCV reads this limit when it
+# first decodes, so it must be set before cv2 is imported. 64 MP covers any camera photo.
+MAX_PIXELS = 1 << 26
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", str(MAX_PIXELS))
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
 
 
 class PermanentError(Exception):
@@ -16,9 +24,12 @@ ENCODE_PARAMS = {
 
 
 def decode(data: bytes) -> np.ndarray:
-    img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    try:
+        img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    except cv2.error:  # raised when the image is over the pixel limit
+        img = None
     if img is None:
-        raise PermanentError("could not decode image")
+        raise PermanentError("could not decode image (corrupt, or over 64 megapixels)")
     return img
 
 

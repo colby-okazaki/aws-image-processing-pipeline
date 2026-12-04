@@ -33,24 +33,24 @@ React UI ──► FastAPI ──► PostgreSQL (jobs, batches)
    └── presigned PUT ──► S3 (uploads) ◄── Worker(s) ──► S3 (results)
 ```
 
-1. The client asks the API for a batch and receives presigned S3 upload URLs. Image bytes go straight to S3, never through the API.
+1. The client asks the API for a batch and receives presigned S3 upload URLs, with each file's type and size signed in (25 MB at most), so S3 rejects anything else. Image bytes go straight to S3, never through the API.
 2. The client confirms the upload. The API records the batch and its jobs in PostgreSQL and publishes one SQS message per image.
 3. Workers pull messages, process the image, and for each job follow a strict order: **write the result to S3 → update PostgreSQL → delete the SQS message**. A crash at any step leaves the message to be redelivered, and processing is idempotent, so retries are safe.
-4. Jobs that keep failing move to the dead-letter queue.
+4. A job gets 3 attempts, counted in PostgreSQL; after that it is marked `failed` with the reason. The SQS dead-letter queue is a backstop for messages no worker manages to claim.
 5. The UI polls the status endpoint and shows results when the batch is done.
 
 ## API
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/batches` | Create a batch. Body: `files` (filename + content type), `operation`, `params`. Returns one presigned S3 PUT URL per file. |
-| `POST` | `/batches/{id}/confirm` | Call after uploading. Checks each file is in S3, queues the uploaded ones (one SQS message each) and marks the rest `upload_missing`. Safe to call twice. |
+| `POST` | `/batches` | Create a batch. Body: `files` (filename, content type, size in bytes), `operation`, `params`. Returns one presigned S3 PUT URL per file. |
+| `POST` | `/batches/{id}/confirm` | Call after uploading. Checks each file is in S3 and within the size limit, queues those (one SQS message each), marks files never uploaded `upload_missing` and oversized ones `failed`. Safe to call twice. |
 | `GET` | `/batches/{id}` | Batch status, counts per job status, and per-job detail. Cached in Redis for 2 seconds; falls back to PostgreSQL when Redis is unavailable. |
 | `GET` | `/batches/{id}/results` | Presigned download URLs for every finished job. |
 | `GET` | `/jobs/{id}/result` | Presigned download URL for one job (409 until it is done). |
 | `GET` | `/health` | Health check. |
 
-Accepted image types: JPEG, PNG, WebP. Up to 500 files per batch. S3 keys are built from batch and job IDs, never from user filenames, and each job's result key is fixed up front so a retried job overwrites its result instead of duplicating it.
+Accepted image types: JPEG, PNG, WebP. Up to 500 files per batch and 25 MB per file, enforced by the API, by S3 (the size is part of the upload URL's signature) and again at confirm. S3 keys are built from batch and job IDs, never from user filenames, and each job's result key is fixed up front so a retried job overwrites its result instead of duplicating it.
 
 Batch status is derived from its jobs: `awaiting_upload` → `processing` → `done`, `partial_failure` or `failed`.
 
@@ -58,7 +58,7 @@ Batch status is derived from its jobs: `awaiting_upload` → `processing` → `d
 
 Each worker long-polls SQS and handles one job at a time; run more workers to scale (`docker compose up --scale worker=4`). Per message:
 
-1. Claim the job in PostgreSQL (`processing`, attempts + 1). A job that is already finished is skipped and its message deleted, so duplicate deliveries are harmless.
+1. Claim the job in PostgreSQL (`processing`, attempts + 1). A job that is already finished is skipped and its message deleted, so duplicate deliveries are harmless. A job with no attempts left is marked `failed`.
 2. Download the source image from S3 and run the operation with OpenCV. `resize` shrinks the image to fit within `max_width` × `max_height`, keeps the aspect ratio, never upscales, and preserves PNG transparency.
 3. Write the result to S3 under the job's fixed result key.
 4. Mark the job `done` in PostgreSQL.
@@ -69,10 +69,10 @@ Each worker long-polls SQS and handles one job at a time; run more workers to sc
 | Situation | What happens |
 |---|---|
 | Worker crashes at any step | The message was not deleted, so SQS redelivers it after the visibility timeout. The rerun overwrites the same result key with identical bytes, so a crash between steps 3 and 4 cannot lose or duplicate a result. |
-| Transient error (S3, SQS or Postgres unavailable) | Message is retried with exponential backoff (5 s, 10 s, …) by shortening its visibility timeout. |
+| Transient error (S3, SQS or Postgres unavailable) | Message is retried with exponential backoff (5 s, then 10 s) by shortening its visibility timeout. |
 | Out of attempts (3, counted in PostgreSQL when a worker claims the job) | Job is marked `failed` and the message deleted. If the last attempt's worker was killed, the next worker to receive the message marks it instead. |
 | Message reaches the dead-letter queue (10 receives without a delete) | SQS counts a receive even when the worker dies before claiming the job, so this can happen to a healthy job when workers keep crashing. Workers sweep the dead-letter queue every 30 s: a job with attempts left goes back to the main queue, anything else is marked `failed`, so every batch finishes. |
-| Bad input (corrupt image, missing source, unknown operation) | Job is marked `failed` with the reason and the message is deleted, since retrying cannot help. |
+| Bad input (corrupt image, image over 64 megapixels, missing source, unknown operation) | Job is marked `failed` with the reason and the message is deleted, since retrying cannot help. |
 | Malformed message | Ends up in the dead-letter queue and stays there for inspection. |
 | Long-running job | A heartbeat extends the message's visibility every 20 s so another worker does not pick it up. |
 | `SIGTERM` (deploy, scale down) | The worker finishes its current job before exiting. |
@@ -81,10 +81,20 @@ Each worker long-polls SQS and handles one job at a time; run more workers to sc
 
 A React single-page app with no UI or routing libraries.
 
-- **Upload:** drag and drop or pick images, set the target size, then upload. Files go straight to S3 in parallel (6 at a time) with per-file progress bars. Unsupported types and files over 25 MB are skipped in the browser before anything is sent.
+- **Upload:** drag and drop or pick images, set the target size, then upload. Files go straight to S3 in parallel (6 at a time) with per-file progress bars. Unsupported types and files over 25 MB are skipped in the browser before anything is sent (the API and S3 enforce the same limit).
 - **Progress:** the batch page (`#/batches/<id>`, so it can be refreshed or shared) polls the status endpoint every second and stops once the batch finishes. It shows a done/failed progress bar, counts per status, and every job with its attempts and error.
 - **Results:** a thumbnail gallery that fills in as jobs finish, with a download link for each image.
 - **Errors:** API validation messages, failed uploads (the batch still starts with the files that made it), failed jobs with their reason, partial-failure and all-failed summaries, an unknown batch ID, expired download links, and the API going down mid-batch (the page keeps the last data, retries with backoff and recovers on its own).
+
+## Design trade-offs
+
+Deliberate simplifications for a demo-sized project, and what would change for production:
+
+- **No user accounts.** A batch ID is a random UUID that works like an unguessable link: anyone who has it can see that batch. A real product would add authentication and tie batches to users. For the demo, the security group admits only your IP until you run `public on`, uploads are size-limited by signed URLs, objects expire after 7 days, and a budget alert caps surprises.
+- **One EC2 instance.** Postgres and Redis run beside the app, so losing the instance loses job history (images in S3 survive). In production: RDS for Postgres, ElastiCache for Redis, and workers in an Auto Scaling group that scales on SQS queue depth. The workers are already stateless and talk only to SQS, S3 and Postgres, so that needs no code changes.
+- **At-least-once, not exactly-once.** SQS can deliver a message twice and a crashed job is redone, so the same image may occasionally be processed twice. That costs some CPU but can never produce a second or different result: result keys are fixed, processing is deterministic, and a finished job is never claimed again.
+- **Polling, not push.** The UI polls the status endpoint every second, and a 2-second Redis cache bounds the load on Postgres. WebSockets or server-sent events would cut latency and traffic, at the cost of a stateful connection layer.
+- **Confirm holds a lock.** Confirming a batch locks its row while it checks up to 500 files in S3 (16 at a time) and publishes the messages. That makes confirm safe to retry; it takes about 0.4 s for 500 files locally.
 
 ## Project layout
 
@@ -93,7 +103,8 @@ backend/    FastAPI service
 worker/     SQS consumer and OpenCV processing
 frontend/   React + Vite UI
 infra/      PostgreSQL schema, LocalStack init script, AWS setup script (infra/aws)
-scripts/    smoke tests and CI script
+scripts/    smoke tests, CI script, benchmark and chaos tests
+docs/       raw benchmark results
 docker-compose.yml       local development (with LocalStack)
 docker-compose.prod.yml  production on EC2 (real S3 and SQS)
 ```
@@ -180,7 +191,7 @@ Browser ──► EC2 (t3.micro, Docker Compose)
    │          nginx :80 ── UI, and /api ──► FastAPI ──► Postgres, Redis
    │                                           │
    │                                           ▼
-   │                                    SQS jobs queue ──► DLQ (after 3 receives)
+   │                                    SQS jobs queue ──► DLQ (backstop, swept by workers)
    │                                           │
    │                                         Worker
    │                                           │
@@ -188,7 +199,7 @@ Browser ──► EC2 (t3.micro, Docker Compose)
 ```
 
 - [`docker-compose.prod.yml`](docker-compose.prod.yml): Postgres and Redis stay inside Docker's network (no host ports), nginx serves the built UI and proxies `/api`, so the API needs no CORS. Containers restart on failure and on reboot.
-- **No access keys anywhere.** The instance has an IAM role limited to the two buckets and the jobs queue, and the containers get temporary credentials from it. (The instance's metadata hop limit is set to 2 so containers can reach it.)
+- **No access keys anywhere.** The instance has an IAM role limited to the two buckets, the jobs queue and its dead-letter queue, and the containers get temporary credentials from it. (The instance's metadata hop limit is set to 2 so containers can reach it.)
 - S3 buckets block all public access; the browser only reaches them through presigned URLs, and CORS allows only the app's own address. Objects expire after 7 days.
 - The security group allows SSH and HTTP from your IP only, until you open the UI with `public on`.
 

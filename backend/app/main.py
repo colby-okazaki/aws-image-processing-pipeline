@@ -72,7 +72,7 @@ def create_batch(req: CreateBatchRequest) -> CreateBatchResponse:
             job_id=job_id,
             filename=f.filename,
             content_type=f.content_type,
-            upload_url=aws.presign_upload(source_key, f.content_type),
+            upload_url=aws.presign_upload(source_key, f.content_type, f.size),
         ))
 
     with pool.connection() as conn, conn.transaction():
@@ -108,11 +108,15 @@ def confirm_batch(batch_id: UUID) -> BatchStatus:
                 "SELECT id, source_key, result_key FROM jobs WHERE batch_id = %s", (batch_id,)
             ).fetchall()
             with ThreadPoolExecutor(max_workers=16) as ex:
-                present = list(ex.map(lambda j: aws.upload_exists(j["source_key"]), jobs))
+                sizes = list(ex.map(lambda j: aws.upload_size(j["source_key"]), jobs))
 
-            uploaded = [j for j, ok in zip(jobs, present) if ok]
-            missing = [j["id"] for j, ok in zip(jobs, present) if not ok]
-            if not uploaded:
+            limit = settings.max_upload_bytes
+            uploaded = [j for j, n in zip(jobs, sizes) if n is not None and n <= limit]
+            missing = [j["id"] for j, n in zip(jobs, sizes) if n is None]
+            # Real S3 already enforces the signed length; this also covers LocalStack.
+            too_large = [j["id"] for j, n in zip(jobs, sizes) if n is not None and n > limit]
+            if len(missing) == len(jobs):
+                # Nothing uploaded yet: leave the batch open so the client can upload and retry.
                 raise HTTPException(409, "no uploaded files found for this batch")
 
             conn.execute(
@@ -124,6 +128,11 @@ def confirm_batch(batch_id: UUID) -> BatchStatus:
                     "UPDATE jobs SET status = 'upload_missing', error = 'file was not uploaded',"
                     " updated_at = now() WHERE id = ANY(%s)",
                     (missing,),
+                )
+            if too_large:
+                conn.execute(
+                    "UPDATE jobs SET status = 'failed', error = %s, updated_at = now() WHERE id = ANY(%s)",
+                    (f"file is larger than {limit // (1024 * 1024)} MB", too_large),
                 )
             conn.execute(
                 "UPDATE batches SET status = 'queued', queued_at = now() WHERE id = %s", (batch_id,)
@@ -141,7 +150,8 @@ def confirm_batch(batch_id: UUID) -> BatchStatus:
                 }
                 for j in uploaded
             )
-            log.info("batch %s queued: %d jobs, %d missing", batch_id, len(uploaded), len(missing))
+            log.info("batch %s queued: %d jobs, %d missing, %d too large",
+                     batch_id, len(uploaded), len(missing), len(too_large))
 
     cache.invalidate(str(batch_id))
     return _load_status(batch_id)

@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from .config import settings
+
 ALLOWED_CONTENT_TYPES = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
@@ -14,6 +16,8 @@ ALLOWED_CONTENT_TYPES = {
 class FileSpec(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     content_type: str
+    # Signed into the upload URL, so S3 rejects an upload of any other length.
+    size: int = Field(gt=0, le=settings.max_upload_bytes)
 
 
 class ResizeParams(BaseModel):

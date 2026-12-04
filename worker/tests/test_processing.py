@@ -52,3 +52,12 @@ def test_corrupt_input_is_permanent_error():
 def test_unknown_operation_is_permanent_error():
     with pytest.raises(PermanentError):
         processing.run("sharpen", {}, encoded(make_image(10, 10), ".png"), ".png")
+
+
+def test_image_over_pixel_limit_is_permanent_error():
+    # 9000 x 8000 = 72 MP of one flat color: a PNG of well under 1 MB that would need
+    # over 200 MB of memory to decode as RGB. It must fail cleanly, not exhaust memory.
+    ok, buf = cv2.imencode(".png", np.zeros((8000, 9000, 3), dtype=np.uint8))
+    assert ok and len(buf) < 1024 * 1024
+    with pytest.raises(PermanentError, match="over 64 megapixels"):
+        processing.run("resize", {}, buf.tobytes(), ".png")
