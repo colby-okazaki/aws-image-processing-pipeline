@@ -1,4 +1,4 @@
-# AWS Image Processing Pipeline
+# Cloud Image Processing Pipeline
 
 A distributed batch image-processing pipeline built on AWS. Users upload up to 500 images at a time straight from the browser to S3, each image becomes a job on an SQS queue, and a pool of OpenCV workers processes them in parallel and writes the results back to S3. A React UI shows live progress and a results gallery.
 

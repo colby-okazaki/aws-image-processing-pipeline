@@ -1,4 +1,4 @@
-# AWS Image Processing Pipeline — Todo List
+# Cloud Image Processing Pipeline — Todo List
 
 ## Setup / Local Dev
 - [x] Scaffold FastAPI backend project structure
