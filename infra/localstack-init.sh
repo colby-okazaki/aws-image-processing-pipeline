@@ -13,6 +13,7 @@ awslocal sqs create-queue --queue-name pipeline-jobs-dlq
 DLQ_ARN=$(awslocal sqs get-queue-attributes \
   --queue-url http://localhost:4566/000000000000/pipeline-jobs-dlq \
   --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
-# Main queue created last: the compose health check waits for it.
+# Main queue created last: the compose health check waits for it. maxReceiveCount is a
+# backstop; the worker limits real processing attempts itself (MAX_ATTEMPTS).
 awslocal sqs create-queue --queue-name pipeline-jobs --attributes \
-  "{\"VisibilityTimeout\":\"60\",\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$DLQ_ARN\\\",\\\"maxReceiveCount\\\":\\\"3\\\"}\"}"
+  "{\"VisibilityTimeout\":\"60\",\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$DLQ_ARN\\\",\\\"maxReceiveCount\\\":\\\"10\\\"}\"}"

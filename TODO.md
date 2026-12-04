@@ -1,4 +1,4 @@
-# Distributed Image Processing Pipeline — Todo List
+# AWS Image Processing Pipeline — Todo List
 
 ## Setup / Local Dev
 - [x] Scaffold FastAPI backend project structure
@@ -27,7 +27,7 @@
 ## Reliability
 - [x] Add retry logic for failed jobs
 - [x] Configure SQS visibility timeout correctly
-- [x] Add dead-letter queue for jobs that repeatedly fail (LocalStack: maxReceiveCount 3; still needed on real AWS)
+- [x] Add dead-letter queue for jobs that repeatedly fail (maxReceiveCount 10 as a backstop; attempts limited to 3 in Postgres; workers sweep the DLQ)
 - [x] Make processing idempotent (safe to reprocess without corrupting/duplicating results)
 - [x] Add Redis caching for job-status lookups — cache only, PostgreSQL must remain correct source of truth if Redis is down/cleared
 
@@ -48,11 +48,12 @@ Scripted in `infra/aws/pipeline-aws.sh` and `docker-compose.prod.yml` (tested lo
 - [ ] Confirm nothing is left running 24/7 unintentionally after testing
 
 ## Testing / Chaos Test
-- [ ] Run a real batch (e.g., several hundred images) end-to-end
-- [ ] Chaos test: kill worker(s) mid-batch generally, verify no lost/duplicated results
-- [ ] Specifically test crash BETWEEN S3 result write and PostgreSQL update (the race condition flagged in review) — confirm it's handled correctly
-- [ ] Record exact numbers from chaos test (crashes, retries, jobs lost/duplicated) for resume bullet
-- [ ] Measure throughput (images processed per minute/second)
+Local (LocalStack) results are in the README's Benchmarks section; rerun on AWS once deployed.
+- [x] Run a real batch (e.g., several hundred images) end-to-end
+- [x] Chaos test: kill worker(s) mid-batch generally, verify no lost/duplicated results
+- [x] Specifically test crash BETWEEN S3 result write and PostgreSQL update (the race condition flagged in review) — confirm it's handled correctly
+- [x] Record exact numbers from chaos test (crashes, retries, jobs lost/duplicated) for resume bullet
+- [x] Measure throughput (images processed per minute/second)
 
 ## Polish / Wrap-up
 - [ ] Write README (architecture, how to run locally, how it's deployed)
