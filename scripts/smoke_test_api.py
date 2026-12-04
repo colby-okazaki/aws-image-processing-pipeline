@@ -40,13 +40,18 @@ def check(cond, msg):
 
 
 # Validation
-code, _ = call("POST", f"{API}/batches", {"files": [{"filename": "a.gif", "content_type": "image/gif"}]})
+code, _ = call("POST", f"{API}/batches", {"files": [{"filename": "a.gif", "content_type": "image/gif", "size": 10}]})
 check(code == 422, "unsupported content type rejected")
+code, _ = call("POST", f"{API}/batches", {"files": [{"filename": "big.png", "content_type": "image/png",
+                                                     "size": 25 * 1024 * 1024 + 1}]})
+check(code == 422, "file over 25 MB rejected before upload")
+code, _ = call("POST", f"{API}/batches", {"files": [{"filename": "a.png", "content_type": "image/png"}]})
+check(code == 422, "file without a declared size rejected")
 code, _ = call("POST", f"{API}/batches", {"files": []})
 check(code == 422, "empty batch rejected")
 
 # Create a batch of 3, upload only 2
-files = [{"filename": f"img{i}.png", "content_type": "image/png"} for i in range(3)]
+files = [{"filename": f"img{i}.png", "content_type": "image/png", "size": len(PNG)} for i in range(3)]
 code, batch = call("POST", f"{API}/batches", {"files": files, "params": {"max_width": 512, "max_height": 512}})
 check(code == 201 and len(batch["uploads"]) == 3, "batch created with 3 presigned upload URLs")
 bid = batch["batch_id"]
@@ -76,3 +81,18 @@ code, _ = call("GET", f"{API}/jobs/{job_id}/result")
 check(code == 409, "job result returns 409 while not done")
 
 print(f"\nbatch {bid} OK")
+
+# A client that uploads more than it declared. Real S3 rejects the upload (the length is
+# signed into the URL); LocalStack does not check signatures, so confirm must catch it.
+code, big = call("POST", f"{API}/batches", {"files": [{"filename": "liar.png", "content_type": "image/png", "size": len(PNG)}]})
+target = big["uploads"][0]
+code, _ = call("PUT", target["upload_url"], raw=b"\0" * (26 * 1024 * 1024), headers={"Content-Type": "image/png"})
+if code == 200:
+    code, _ = call("POST", f"{API}/batches/{big['batch_id']}/confirm")
+    code, st = call("GET", f"{API}/batches/{big['batch_id']}")
+    job = st["jobs"][0]
+    check(st["status"] == "failed" and job["error"] == "file is larger than 25 MB",
+          f"oversized upload is not processed: {job['status']}, {job['error']!r}")
+else:
+    check(code == 403, f"oversized upload rejected by S3 (HTTP {code})")
+print("oversize check OK")

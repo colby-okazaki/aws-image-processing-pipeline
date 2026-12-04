@@ -45,7 +45,7 @@ function formatDetail(detail) {
 
 export const createBatch = (files, params) =>
   request("POST", "/batches", {
-    files: files.map((f) => ({ filename: f.name, content_type: f.type })),
+    files: files.map((f) => ({ filename: f.name, content_type: f.type, size: f.size })),
     operation: "resize",
     params,
   });

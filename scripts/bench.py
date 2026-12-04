@@ -106,7 +106,8 @@ def worker_logs() -> str:
 def run_batch(images: str, manifest: dict, label: str) -> dict:
     names = sorted(manifest)
     batch = api("POST", "/batches", {
-        "files": [{"filename": n, "content_type": "image/jpeg"} for n in names],
+        "files": [{"filename": n, "content_type": "image/jpeg", "size": os.path.getsize(os.path.join(images, n))}
+                  for n in names],
         "operation": "resize", "params": {"max_width": MAX_SIZE, "max_height": MAX_SIZE},
     })
     bid = batch["batch_id"]

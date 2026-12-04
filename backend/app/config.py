@@ -18,6 +18,7 @@ class Settings(BaseSettings):
 
     presign_expiry_seconds: int = 900
     max_files_per_batch: int = 500
+    max_upload_bytes: int = 25 * 1024 * 1024
     status_cache_ttl_seconds: int = 2
     cors_origins: list[str] = ["http://localhost:5173"]
 

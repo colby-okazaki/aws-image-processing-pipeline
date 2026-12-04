@@ -53,15 +53,16 @@ def check(cond, msg):
         sys.exit(1)
 
 
-files = [{"filename": f"photo{i:03d}.png", "content_type": "image/png"} for i in range(N)]
-files.append({"filename": "corrupt.png", "content_type": "image/png"})
+base = make_png(SRC_W, SRC_H, 7)
+CORRUPT = b"definitely not a png"
+files = [{"filename": f"photo{i:03d}.png", "content_type": "image/png", "size": len(base)} for i in range(N)]
+files.append({"filename": "corrupt.png", "content_type": "image/png", "size": len(CORRUPT)})
 batch = call("POST", f"{API}/batches", {"files": files, "params": {"max_width": MAX, "max_height": MAX}})
 bid = batch["batch_id"]
 print(f"batch {bid}: {N} images + 1 corrupt")
 
-base = make_png(SRC_W, SRC_H, 7)
 for u in batch["uploads"]:
-    data = b"definitely not a png" if u["filename"] == "corrupt.png" else base
+    data = CORRUPT if u["filename"] == "corrupt.png" else base
     call("PUT", u["upload_url"], raw=data, headers={"Content-Type": u["content_type"]})
 print(f"uploaded {len(batch['uploads'])} files directly to S3 ({len(base) // 1024} KB each)")
 
@@ -76,7 +77,7 @@ print(f"finished in {elapsed:.1f}s ({N / elapsed:.1f} images/s, single worker): 
 check(status["status"] == "partial_failure", f"batch status is partial_failure (got {status['status']})")
 check(status["counts"] == {"done": N, "failed": 1}, "all good images done, corrupt one failed")
 bad = next(j for j in status["jobs"] if j["filename"] == "corrupt.png")
-check(bad["error"] == "could not decode image", f"corrupt job has a clear error: {bad['error']!r}")
+check(bad["error"].startswith("could not decode image"), f"corrupt job has a clear error: {bad['error']!r}")
 
 results = call("GET", f"{API}/batches/{bid}/results")["results"]
 check(len(results) == N, f"{len(results)} download links returned")
