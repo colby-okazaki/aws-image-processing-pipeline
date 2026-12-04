@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Creates, deploys and tears down the pipeline on real AWS with the AWS CLI.
 #
-#   infra/aws/pipeline-aws.sh budget <email>   $5/month cost budget with email alerts (do this first)
+#   infra/aws/pipeline-aws.sh budget <email>   email alert as soon as anything costs money (do this first)
 #   infra/aws/pipeline-aws.sh up               create everything and start the app (safe to rerun)
 #   infra/aws/pipeline-aws.sh status           instance state, app URL and queue depths
 #   infra/aws/pipeline-aws.sh deploy [ref]     check out a git ref on the instance and rebuild
@@ -11,13 +11,13 @@
 #   infra/aws/pipeline-aws.sh down             delete everything `up` created (keeps the budget)
 #
 # Resources are found by name, so every command can be rerun. Settings (env vars):
-#   AWS_REGION (us-east-1), NAME (image-pipeline), INSTANCE_TYPE (t3.micro),
+#   AWS_REGION (us-east-1), NAME (image-pipeline), INSTANCE_TYPE (a free-tier micro type),
 #   DEPLOY_REF (main), REPO_URL (this repo on GitHub), KEY_FILE (~/.ssh/$NAME.pem)
 set -euo pipefail
 
 NAME=${NAME:-image-pipeline}
 REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
-INSTANCE_TYPE=${INSTANCE_TYPE:-t3.micro}
+INSTANCE_TYPE=${INSTANCE_TYPE:-}  # empty: use a type the free tier covers
 DEPLOY_REF=${DEPLOY_REF:-main}
 REPO_URL=${REPO_URL:-https://github.com/colby-okazaki/aws-image-processing-pipeline.git}
 KEY_FILE=${KEY_FILE:-$HOME/.ssh/$NAME.pem}
@@ -42,6 +42,24 @@ UPLOAD_BUCKET=$NAME-uploads-$ACCOUNT_ID
 RESULTS_BUCKET=$NAME-results-$ACCOUNT_ID
 
 json() { python3 -c "import json, sys; print(json.dumps($1))" "${@:2}"; }
+
+# The free tier covers different micro types depending on the account (t3.micro on accounts
+# opened since July 2025; t2.micro, or t3.micro where t2 doesn't exist, on older ones), so ask
+# EC2 which x86 types are free-tier eligible here instead of guessing.
+pick_instance_type() {
+  local free t
+  free=" $(aws ec2 describe-instance-types \
+    --filters Name=free-tier-eligible,Values=true Name=processor-info.supported-architecture,Values=x86_64 \
+    --query 'InstanceTypes[].InstanceType' --output text 2>/dev/null | tr '\t' ' ') "
+  if [ -n "$INSTANCE_TYPE" ]; then
+    [[ $free == *" $INSTANCE_TYPE "* ]] || echo "  warning: $INSTANCE_TYPE is not free-tier eligible here; it will be billed"
+    return
+  fi
+  for t in t3.micro t2.micro; do
+    if [[ $free == *" $t "* ]]; then INSTANCE_TYPE=$t; return; fi
+  done
+  die "no free-tier micro instance type found in $REGION; set INSTANCE_TYPE to pick one (it will be billed)"
+}
 
 instance_id() {
   aws ec2 describe-instances \
@@ -87,16 +105,18 @@ cmd_budget() {
   if aws budgets describe-budget --account-id "$ACCOUNT_ID" --budget-name "$BUDGET" >/dev/null 2>&1; then
     log "budget $BUDGET already exists"; return
   fi
-  log "creating a \$5/month cost budget for the whole account"
+  # A "zero spend" budget: $1 a month, with an email once actual spend passes 1% of it
+  # ($0.01). Credits count against spend, so it stays quiet while free-tier credits pay.
+  log "creating a zero-spend budget for the whole account"
   aws budgets create-budget --account-id "$ACCOUNT_ID" \
-    --budget "$(json '{"BudgetName": sys.argv[1], "BudgetLimit": {"Amount": "5", "Unit": "USD"},
+    --budget "$(json '{"BudgetName": sys.argv[1], "BudgetLimit": {"Amount": "1", "Unit": "USD"},
                        "TimeUnit": "MONTHLY", "BudgetType": "COST"}' "$BUDGET")" \
     --notifications-with-subscribers "$(json '[
       {"Notification": {"NotificationType": t, "ComparisonOperator": "GREATER_THAN",
                         "Threshold": p, "ThresholdType": "PERCENTAGE"},
        "Subscribers": [{"SubscriptionType": "EMAIL", "Address": sys.argv[1]}]}
-      for t, p in [("ACTUAL", 50), ("ACTUAL", 80), ("FORECASTED", 100)]]' "$email")"
-  log "done: emails go to $email when spend passes \$2.50 or \$4, or is forecast to pass \$5"
+      for t, p in [("ACTUAL", 1), ("FORECASTED", 100)]]' "$email")"
+  log "done: emails go to $email once anything costs more than \$0.01, or is forecast to pass \$1"
 }
 
 ensure_bucket() {
@@ -234,11 +254,15 @@ cmd_up() {
     # Latest Ubuntu 24.04 (x86_64) image, unless AMI_ID is set.
     ami=${AMI_ID:-$(aws ssm get-parameter --query Parameter.Value --output text \
       --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id)}
+    pick_instance_type
     ud=$(mktemp); user_data "$queue_url" "$dlq_url" > "$ud"
+    # CPU credits in standard mode: once the burst budget is spent the instance slows down
+    # instead of billing for extra CPU (T3 defaults to unlimited, which can charge on the free tier).
     # A new instance profile takes a few seconds to become usable.
     until id=$(aws ec2 run-instances --image-id "$ami" --instance-type "$INSTANCE_TYPE" \
         --key-name "$NAME" --security-group-ids "$sg" --iam-instance-profile "Name=$ROLE" \
         --metadata-options HttpTokens=required,HttpPutResponseHopLimit=2,HttpEndpoint=enabled \
+        --credit-specification CpuCredits=standard \
         --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=20,VolumeType=gp3,DeleteOnTermination=true}' \
         --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$NAME},{Key=Project,Value=$NAME}]" \
                              "ResourceType=volume,Tags=[{Key=Project,Value=$NAME}]" \
