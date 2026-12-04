@@ -1,4 +1,4 @@
-# AWS Image Processing Pipeline
+# Cloud Image Processing Pipeline
 
 A distributed batch image-processing pipeline built on AWS. Users upload up to 500 images at a time straight from the browser to S3, each image becomes a job on an SQS queue, and a pool of OpenCV workers processes them in parallel and writes the results back to S3. A React UI shows live progress and a results gallery.
 
@@ -187,7 +187,7 @@ python3 scripts/bench.py chaos /tmp/bench-images --workers 4 --kill-every 3 --cr
 Everything runs on one EC2 instance with real S3 and SQS, sized for the free tier:
 
 ```
-Browser ──► EC2 (t3.micro, Docker Compose)
+Browser ──► EC2 (free-tier micro, Docker Compose)
    │          nginx :80 ── UI, and /api ──► FastAPI ──► Postgres, Redis
    │                                           │
    │                                           ▼
@@ -207,7 +207,7 @@ Browser ──► EC2 (t3.micro, Docker Compose)
 
 ```bash
 aws login                                        # or: aws configure
-infra/aws/pipeline-aws.sh budget you@example.com # $5/month budget with email alerts, first
+infra/aws/pipeline-aws.sh budget you@example.com # email alert once anything costs money, first
 infra/aws/pipeline-aws.sh up                     # buckets, queues, IAM role, instance; prints the URL
 infra/aws/pipeline-aws.sh status                 # instance state, URL, queue depths
 infra/aws/pipeline-aws.sh deploy [git-ref]       # pull and rebuild on the instance
@@ -216,6 +216,6 @@ infra/aws/pipeline-aws.sh stop | start           # pause the instance between de
 infra/aws/pipeline-aws.sh down                   # delete everything (keeps the budget)
 ```
 
-The first `up` takes about 10 minutes while the instance installs Docker and builds the images; its setup log is at `/var/log/pipeline-setup.log` (`infra/aws/pipeline-aws.sh ssh`). Defaults: region `us-east-1`, `t3.micro`, deploys `main`. Override with `AWS_REGION`, `INSTANCE_TYPE` and `DEPLOY_REF`.
+The first `up` takes about 10 minutes while the instance installs Docker and builds the images; its setup log is at `/var/log/pipeline-setup.log` (`infra/aws/pipeline-aws.sh ssh`). Defaults: region `us-east-1`, the micro instance type the account's free tier covers (`t3.micro`, or `t2.micro` on older accounts), deploys `main`. Override with `AWS_REGION`, `INSTANCE_TYPE` and `DEPLOY_REF`.
 
-**Cost:** the instance and its 20 GB disk fit in the free tier for a new account; without it, running 24/7 costs about $10/month (instance, disk and public IPv4 address). SQS and S3 cost cents at demo volume. Run `down` when you're done.
+**Cost:** built to stay inside the AWS Free Tier. One micro instance running 24/7 uses about 744 of the 750 free instance hours and public IPv4 hours a month, and its 20 GB disk is under the 30 GB limit. The instance uses standard CPU credits, so a long benchmark slows it down rather than adding CPU charges. Objects expire after 7 days, and SQS stays far below its million free requests. Accounts opened since July 2025 on the Free plan pay nothing; usage comes out of the free credits. The `budget` alert emails at the first cent of real spend. Outside the free tier, it costs about $10/month. Run `down` when you're done.
